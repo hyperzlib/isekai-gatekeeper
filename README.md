@@ -38,7 +38,7 @@ blob_cache: {
 - `cache.provider`、`cache.default_ttl`、`cache.max_body_bytes` 和规则级缓存配置继续生效。
 - 多 worker 部署时，`blob_cache` 的有效元数据 provider 也必须是 `bun+redis` 或 `redis`，否则启动报错。
 - 主进程会按 `cleanup_interval_ms` 清理过期条目、超出容量限制的条目、孤儿文件和 tag 索引。
-- 页面缓存管理 API（按 tag/prefix 查询和删除）继续提供，tag 参数改为结构化 `group` / `value`。
+- 页面缓存管理 API（按 tag/prefix 查询和删除）继续提供，tag 参数使用 `group -> string | string[]` 映射。
 
 ### 缓存 Tag
 
@@ -60,17 +60,13 @@ X-Cache-Tags: {"wiki:title":"Index","wiki:category":["Characters","World"]}
 
 该响应头不会写入缓存响应头，也不会返回给客户端。标题等独占 tag 的索引按 group 存放在 Hash 中，Hash field 为 tag 值，value 为关联的 cacheKey 数组。
 
-按 tag 清理/列出缓存使用结构化参数：
+按 tag 清理/列出缓存使用与 callback、响应头相同的 tag map 格式：
 
 ```json
-{ "tag": { "group": "wiki:title", "value": "Index" } }
+{ "tag": { "wiki:title": "Index", "wiki:category": ["Characters", "World"] } }
 ```
 
-批量清理/列出：
-
-```json
-{ "tags": [{ "group": "wiki:title", "value": "Index" }, { "group": "wiki:title", "value": "Other" }] }
-```
+`tag` 中可同时包含多个 group 和多个值，接口会合并处理并返回批量结果；旧的扁平字符串 tag 和 `tags` 数组参数不再支持。
 
 ## 对比
 

@@ -1,5 +1,7 @@
 import { timingSafeEqual } from "../lib/crypto.ts";
+import { normalizeCacheTagMap } from "../lib/cache/tags.ts";
 import { makePageCacheKey } from "../utils/cache.ts";
+import type { NormalizedCacheTagMap } from "../types/cache.ts";
 import type { AppContext } from "../types/hono.ts";
 
 function resolveSiteIdByHost(ctx: AppContext, host: string, protocol: string): string | null {
@@ -15,41 +17,18 @@ async function parseJsonBody(ctx: AppContext): Promise<Record<string, unknown>> 
   }
 }
 
-interface CacheTagRef {
-  group: string;
-  value: string;
+function parseTagBody(body: Record<string, unknown>): NormalizedCacheTagMap | null {
+  if (body["tag"] === undefined) return null;
+  const tags = normalizeCacheTagMap(body["tag"]);
+  return Object.keys(tags).length > 0 ? tags : null;
 }
 
-function parseCacheTagRef(input: unknown): CacheTagRef | null {
-  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
-  const record = input as Record<string, unknown>;
-  const group = record["group"];
-  const value = record["value"];
-  if (typeof group !== "string" || typeof value !== "string") return null;
-  if (group.trim().length === 0 || value.trim().length === 0) return null;
-  return { group, value };
-}
-
-function parseCacheTagRefs(body: Record<string, unknown>): CacheTagRef[] | null {
-  const refs: CacheTagRef[] = [];
-  const rawTags = body["tags"];
-  if (rawTags !== undefined) {
-    if (!Array.isArray(rawTags)) return null;
-    for (const item of rawTags) {
-      const ref = parseCacheTagRef(item);
-      if (!ref) return null;
-      refs.push(ref);
+function forEachTag(tags: NormalizedCacheTagMap, callback: (group: string, value: string) => void): void {
+  for (const [group, values] of Object.entries(tags)) {
+    for (const value of values) {
+      callback(group, value);
     }
   }
-
-  const rawTag = body["tag"];
-  if (rawTag !== undefined) {
-    const ref = parseCacheTagRef(rawTag);
-    if (!ref) return null;
-    refs.push(ref);
-  }
-
-  return refs;
 }
 
 /**
@@ -60,8 +39,7 @@ function parseCacheTagRefs(body: Record<string, unknown>): CacheTagRef[] | null 
  * - `{"site": "example", "prefix": "/wiki/Category:"}` — 按前缀批量删除
  * - `{"url": "(https://)example.com/wiki/PageName"}` — 按完整 URL 删除
  * - `{"urlPrefix": "(https://)example.com/wiki/Category:"}` — 按 URL 前缀批量删除
- * - `{"tag": {"group": "wiki:title", "value": "PageName"}}` — 按 tag 删除所有关联缓存
- * - `{"tags": [{"group": "wiki:title", "value": "A"}, ...]}` — 按多个 tag 批量删除
+ * - `{"tag": {"wiki:title": "PageName", "wiki:category": ["A", "B"]}}` — 按 tag map 删除所有关联缓存
  *
  * 请求必须包含有效的 API Key（通过 `x-api-key` 请求头提供）。
  */
@@ -74,16 +52,19 @@ export const deleteCache = async (ctx: AppContext) => {
 
   const body = await parseJsonBody(ctx);
 
-  if (body["tag"] !== undefined || body["tags"] !== undefined) {
-    const refs = parseCacheTagRefs(body);
-    if (!refs || refs.length === 0) {
+  if (body["tag"] !== undefined) {
+    const tags = parseTagBody(body);
+    if (!tags) {
       return ctx.json({
-        error: "tag must be an object with non-empty string 'group' and 'value'; tags must be an array of such objects",
+        error: "tag must be an object mapping group to a string or string array",
       }, 400);
     }
+    const pageCache = ctx.get("pageCache");
     let deleted = 0;
-    for (const ref of refs) {
-      deleted += await ctx.get("pageCache").deleteByTag(ref.group, ref.value);
+    const pairs: Array<[string, string]> = [];
+    forEachTag(tags, (group, value) => pairs.push([group, value]));
+    for (const [group, value] of pairs) {
+      deleted += await pageCache.deleteByTag(group, value);
     }
     return ctx.json({ deleted });
   }
@@ -140,7 +121,7 @@ export const deleteCache = async (ctx: AppContext) => {
 
   return ctx.json({
     error:
-      "Request body must contain one of: {'tag': {'group', 'value'}}, 'tags', ('site' + 'path'), ('site' + 'prefix'), 'url', or 'urlPrefix'",
+      "Request body must contain one of: {'tag': Record<string, string | string[]>}, ('site' + 'path'), ('site' + 'prefix'), 'url', or 'urlPrefix'",
   }, 400);
 };
 
@@ -149,7 +130,7 @@ export const deleteCache = async (ctx: AppContext) => {
  *
  * 请求体：
  * - `{"urlPrefix": "(https://)example.com/wiki/Category:"}` — 按 URL 前缀列出
- * - `{"tag": {"group": "wiki:title", "value": "PageName"}}` — 按 tag 列出
+ * - `{"tag": {"wiki:title": "PageName", "wiki:category": ["A", "B"]}}` — 按 tag map 列出
  *
  * 请求必须包含有效的 API Key（通过 `x-api-key` 请求头提供）。
  */
@@ -161,26 +142,23 @@ export const listCachedPages = async (ctx: AppContext) => {
 
   const body = await parseJsonBody(ctx);
 
-  if (body["tag"] !== undefined || body["tags"] !== undefined) {
-    const refs = parseCacheTagRefs(body);
-    if (!refs || refs.length === 0) {
+  if (body["tag"] !== undefined) {
+    const tags = parseTagBody(body);
+    if (!tags) {
       return ctx.json({
-        error: "tag must be an object with non-empty string 'group' and 'value'; tags must be an array of such objects",
+        error: "tag must be an object mapping group to a string or string array",
       }, 400);
     }
     const pageCache = ctx.get("pageCache");
-    const results: Array<{ group: string; value: string; keys: string[] }> = [];
-    for (const ref of refs) {
-      results.push({
-        ...ref,
-        keys: await pageCache.listByTag(ref.group, ref.value),
-      });
+    const keys = new Set<string>();
+    const pairs: Array<[string, string]> = [];
+    forEachTag(tags, (group, value) => pairs.push([group, value]));
+    for (const [group, value] of pairs) {
+      for (const key of await pageCache.listByTag(group, value)) {
+        keys.add(key);
+      }
     }
-    if (refs.length === 1) {
-      return ctx.json({ keys: results[0]!.keys });
-    }
-    const keys = [...new Set(results.flatMap((item) => item.keys))];
-    return ctx.json({ keys, results });
+    return ctx.json({ keys: [...keys] });
   }
 
   if (typeof body["urlPrefix"] === "string") {
@@ -202,6 +180,6 @@ export const listCachedPages = async (ctx: AppContext) => {
   }
 
   return ctx.json({
-    error: "Request body must contain 'tag', 'tags', or 'urlPrefix'",
+    error: "Request body must contain 'tag' or 'urlPrefix'",
   }, 400);
 };

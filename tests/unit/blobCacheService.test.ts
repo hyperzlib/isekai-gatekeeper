@@ -86,7 +86,7 @@ describe("BlobCacheService", () => {
       const listResp = await app.request("/api/v1/list_cached_pages", {
         method: "POST",
         headers,
-        body: JSON.stringify({ tag: { group: "wiki:title", value: "Index" } }),
+        body: JSON.stringify({ tag: { "wiki:title": "Index" } }),
       });
       expect(listResp.status).toBe(200);
       expect(await listResp.json()).toEqual({ keys: [key] });
@@ -94,7 +94,7 @@ describe("BlobCacheService", () => {
       const deleteResp = await app.request("/api/v1/delete_cache", {
         method: "POST",
         headers,
-        body: JSON.stringify({ tag: { group: "wiki:title", value: "Index" } }),
+        body: JSON.stringify({ tag: { "wiki:title": "Index" } }),
       });
       expect(deleteResp.status).toBe(200);
       expect(await deleteResp.json()).toEqual({ deleted: 1 });
@@ -106,6 +106,28 @@ describe("BlobCacheService", () => {
         body: JSON.stringify({ tag: "wiki:title:Index" }),
       });
       expect(invalidResp.status).toBe(400);
+
+      const multiKey = "page_cache:test:/wiki/Other";
+      await runtime.services.pageCache.setCachedResponse(multiKey, {
+        status: 200,
+        headers: { "content-type": "text/html" },
+        body: Buffer.from("other"),
+        cachedAt: Date.now(),
+        ttl: 60,
+      }, 60, { "wiki:title": ["Index", "Other"], "wiki:category": "Characters" });
+      const multiDeleteResp = await app.request("/api/v1/delete_cache", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          tag: {
+            "wiki:title": "Index",
+            "wiki:category": "Characters",
+          },
+        }),
+      });
+      expect(multiDeleteResp.status).toBe(200);
+      expect(await multiDeleteResp.json()).toEqual({ deleted: 1 });
+      expect(await runtime.services.pageCache.getCachedResponse(multiKey)).toBeNull();
     } finally {
       await runtime.close();
     }

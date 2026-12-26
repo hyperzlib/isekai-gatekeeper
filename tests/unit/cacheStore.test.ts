@@ -1,8 +1,9 @@
 import { describe, it, expect } from "bun:test";
-import { MemoryCacheStore } from "../../src/lib/memoryCacheStore.ts";
-import { BunRedisCacheStore } from "../../src/lib/bunRedisCacheStore.ts";
-import { RedisCacheStore } from "../../src/lib/redisCacheStore.ts";
+import { MemoryCacheStore } from "../../src/lib/cache/memoryCacheStore.ts";
+import { BunRedisCacheStore } from "../../src/lib/cache/bunRedisCacheStore.ts";
+import { RedisCacheStore } from "../../src/lib/cache/redisCacheStore.ts";
 import { CachedResponse, ICacheStore } from "../../src/types/cache.ts";
+import { encodeLegacyTagKey } from "../../src/lib/cache/tags.ts";
 
 function makeResp(body: string, ttl = 60): CachedResponse {
   return {
@@ -105,7 +106,7 @@ describe("CacheStore", () => {
 describe("CacheStore - CachedResponse API", () => {
   it("stores response meta separately from body at the API level", async () => {
     const store = new MemoryCacheStore(100, 1_000_000);
-    await store.setCachedResponse("/page", makeResp("hello"), 60, ["page"]);
+    await store.setCachedResponse("/page", makeResp("hello"), 60, { group: ["page"] });
 
     const meta = await store.getCachedResponseMeta("/page");
     expect(meta).toEqual({
@@ -113,7 +114,7 @@ describe("CacheStore - CachedResponse API", () => {
       headers: { "content-type": "text/html" },
       cachedAt: expect.any(Number),
       ttl: 60,
-      tags: ["page"],
+      tags: { group: ["page"] },
     });
     expect("body" in meta!).toBe(false);
 
@@ -139,21 +140,21 @@ describe("CacheStore - CachedResponse API", () => {
 
   it("deleteCachedResponse removes response and tag indices", async () => {
     const store = new MemoryCacheStore(100, 1_000_000);
-    await store.setCachedResponse("/page", makeResp("hello"), 60, ["page"]);
+    await store.setCachedResponse("/page", makeResp("hello"), 60, { group: ["page"] });
 
     await store.deleteCachedResponse("/page");
 
     expect(await store.getCachedResponse("/page")).toBeNull();
-    expect(await store.listByTag("page")).toEqual([]);
+    expect(await store.listByTag("group", "page")).toEqual([]);
   });
 
   it("overwriting a response removes stale tag indices", async () => {
     const store = new MemoryCacheStore(100, 1_000_000);
-    await store.setCachedResponse("/page", makeResp("hello"), 60, ["old"]);
-    await store.setCachedResponse("/page", makeResp("updated"), 60, ["new"]);
+    await store.setCachedResponse("/page", makeResp("hello"), 60, { group: ["old"] });
+    await store.setCachedResponse("/page", makeResp("updated"), 60, { group: ["new"] });
 
-    expect(await store.listByTag("old")).toEqual([]);
-    expect(await store.listByTag("new")).toEqual(["/page"]);
+    expect(await store.listByTag("group", "old")).toEqual([]);
+    expect(await store.listByTag("group", "new")).toEqual(["/page"]);
   });
 
   it("does not scan tag indices when cached response has no tags", async () => {
@@ -161,11 +162,11 @@ describe("CacheStore - CachedResponse API", () => {
     await store.setCachedResponse("/page", makeResp("hello"), 60);
 
     const storeAny = store as unknown as { tagIndex: Map<string, Map<string, number>> };
-    storeAny.tagIndex.set("orphan", new Map([["/page", Date.now() + 60_000]]));
+    storeAny.tagIndex.set(encodeLegacyTagKey("group", "orphan"), new Map([["/page", Date.now() + 60_000]]));
 
     await store.deleteCachedResponse("/page");
 
-    expect(await store.listByTag("orphan")).toEqual(["/page"]);
+    expect(await store.listByTag("group", "orphan")).toEqual(["/page"]);
   });
 });
 
@@ -174,38 +175,38 @@ describe("CacheStore - CachedResponse API", () => {
 describe("CacheStore - Tag index", () => {
   it("listByTag returns keys for a tag", async () => {
     const store = new MemoryCacheStore(100, 1_000_000);
-    await store.setCachedResponse("/wiki/A", makeResp("a"), 60, ["wiki"]);
-    await store.setCachedResponse("/wiki/B", makeResp("b"), 60, ["wiki", "zh"]);
-    await store.setCachedResponse("/other", makeResp("c"), 60, ["other"]);
+    await store.setCachedResponse("/wiki/A", makeResp("a"), 60, { group: ["wiki"] });
+    await store.setCachedResponse("/wiki/B", makeResp("b"), 60, { group: ["wiki", "zh"] });
+    await store.setCachedResponse("/other", makeResp("c"), 60, { group: ["other"] });
 
-    const wikiKeys = await store.listByTag("wiki");
+    const wikiKeys = await store.listByTag("group", "wiki");
     expect(wikiKeys.sort()).toEqual(["/wiki/A", "/wiki/B"].sort());
 
-    const zhKeys = await store.listByTag("zh");
+    const zhKeys = await store.listByTag("group", "zh");
     expect(zhKeys).toEqual(["/wiki/B"]);
 
-    const otherKeys = await store.listByTag("other");
+    const otherKeys = await store.listByTag("group", "other");
     expect(otherKeys).toEqual(["/other"]);
   });
 
   it("listByTag excludes expired entries", async () => {
     const store = new MemoryCacheStore(100, 1_000_000);
     // Set one entry with a very short TTL that we'll force-expire
-    await store.setCachedResponse("/expired", makeResp("x"), 60, ["wiki"]);
-    await store.setCachedResponse("/fresh", makeResp("y"), 3600, ["wiki"]);
+    await store.setCachedResponse("/expired", makeResp("x"), 60, { group: ["wiki"] });
+    await store.setCachedResponse("/fresh", makeResp("y"), 3600, { group: ["wiki"] });
 
     // Force /expired's tag index to be expired
     const storeAny = store as unknown as { tagIndex: Map<string, Map<string, number>> };
-    const tagMap = storeAny.tagIndex.get("wiki")!;
+    const tagMap = storeAny.tagIndex.get(encodeLegacyTagKey("group", "wiki"))!;
     tagMap.set("/expired", Date.now() - 1);
 
-    const keys = await store.listByTag("wiki");
+    const keys = await store.listByTag("group", "wiki");
     expect(keys).toEqual(["/fresh"]);
   });
 
   it("listByTag returns empty array for unknown tag", async () => {
     const store = new MemoryCacheStore(100, 1_000_000);
-    const keys = await store.listByTag("nonexistent");
+    const keys = await store.listByTag("group", "nonexistent");
     expect(keys).toEqual([]);
   });
 
@@ -231,11 +232,11 @@ describe("CacheStore - Tag index", () => {
 
   it("deleteByTag removes cached entries and returns count", async () => {
     const store = new MemoryCacheStore(100, 1_000_000);
-    await store.setCachedResponse("/wiki/A", makeResp("a"), 60, ["wiki"]);
-    await store.setCachedResponse("/wiki/B", makeResp("b"), 60, ["wiki", "zh"]);
-    await store.setCachedResponse("/other", makeResp("c"), 60, ["other"]);
+    await store.setCachedResponse("/wiki/A", makeResp("a"), 60, { group: ["wiki"] });
+    await store.setCachedResponse("/wiki/B", makeResp("b"), 60, { group: ["wiki", "zh"] });
+    await store.setCachedResponse("/other", makeResp("c"), 60, { group: ["other"] });
 
-    const count = await store.deleteByTag("wiki");
+    const count = await store.deleteByTag("group", "wiki");
     expect(count).toBe(2);
 
     const entryA = await store.getCachedResponse("/wiki/A");
@@ -248,36 +249,36 @@ describe("CacheStore - Tag index", () => {
 
   it("deleteByTag cleans up tag indices for deleted entries", async () => {
     const store = new MemoryCacheStore(100, 1_000_000);
-    await store.setCachedResponse("/shared", makeResp("s"), 60, ["wiki", "zh"]);
+    await store.setCachedResponse("/shared", makeResp("s"), 60, { group: ["wiki", "zh"] });
 
-    await store.deleteByTag("wiki");
+    await store.deleteByTag("group", "wiki");
 
     // /shared was deleted, so it should no longer appear in "zh" either
-    const zhKeys = await store.listByTag("zh");
+    const zhKeys = await store.listByTag("group", "zh");
     expect(zhKeys).toEqual([]);
 
     // "wiki" tag itself should be removed
-    const wikiKeys = await store.listByTag("wiki");
+    const wikiKeys = await store.listByTag("group", "wiki");
     expect(wikiKeys).toEqual([]);
   });
 
   it("deleteByTag returns 0 for unknown tag", async () => {
     const store = new MemoryCacheStore(100, 1_000_000);
-    const count = await store.deleteByTag("nonexistent");
+    const count = await store.deleteByTag("group", "nonexistent");
     expect(count).toBe(0);
   });
 
   it("deleteByTag skips expired entries", async () => {
     const store = new MemoryCacheStore(100, 1_000_000);
-    await store.setCachedResponse("/expired", makeResp("x"), 60, ["wiki"]);
-    await store.setCachedResponse("/fresh", makeResp("y"), 3600, ["wiki"]);
+    await store.setCachedResponse("/expired", makeResp("x"), 60, { group: ["wiki"] });
+    await store.setCachedResponse("/fresh", makeResp("y"), 3600, { group: ["wiki"] });
 
     // Force-expire /expired's tag index (but not the store entry)
     const storeAny = store as unknown as { tagIndex: Map<string, Map<string, number>> };
-    const tagMap = storeAny.tagIndex.get("wiki")!;
+    const tagMap = storeAny.tagIndex.get(encodeLegacyTagKey("group", "wiki"))!;
     tagMap.set("/expired", Date.now() - 1);
 
-    const count = await store.deleteByTag("wiki");
+    const count = await store.deleteByTag("group", "wiki");
     expect(count).toBe(1);
 
     const freshEntry = await store.getCachedResponse("/fresh");
@@ -290,88 +291,88 @@ describe("CacheStore - Tag index", () => {
 
   it("cleanExpiredTagIndices removes expired entries from all tags", async () => {
     const store = new MemoryCacheStore(100, 1_000_000);
-    await store.setCachedResponse("/exp-a", makeResp("a"), 60, ["wiki"]);
-    await store.setCachedResponse("/exp-b", makeResp("b"), 60, ["zh"]);
-    await store.setCachedResponse("/fresh", makeResp("c"), 3600, ["wiki", "zh"]);
+    await store.setCachedResponse("/exp-a", makeResp("a"), 60, { group: ["wiki"] });
+    await store.setCachedResponse("/exp-b", makeResp("b"), 60, { group: ["zh"] });
+    await store.setCachedResponse("/fresh", makeResp("c"), 3600, { group: ["wiki", "zh"] });
 
     const storeAny = store as unknown as { tagIndex: Map<string, Map<string, number>> };
-    storeAny.tagIndex.get("wiki")!.set("/exp-a", Date.now() - 1);
-    storeAny.tagIndex.get("zh")!.set("/exp-b", Date.now() - 1);
+    storeAny.tagIndex.get(encodeLegacyTagKey("group", "wiki"))!.set("/exp-a", Date.now() - 1);
+    storeAny.tagIndex.get(encodeLegacyTagKey("group", "zh"))!.set("/exp-b", Date.now() - 1);
 
     const cleaned = await store.cleanExpiredTagIndices();
     expect(cleaned).toBe(2);
 
     // Expired entries removed from indices
-    const wikiKeys = await store.listByTag("wiki");
+    const wikiKeys = await store.listByTag("group", "wiki");
     expect(wikiKeys).toEqual(["/fresh"]);
 
-    const zhKeys = await store.listByTag("zh");
+    const zhKeys = await store.listByTag("group", "zh");
     expect(zhKeys).toEqual(["/fresh"]);
   });
 
   it("cleanExpiredTagIndices removes empty tag keys", async () => {
     const store = new MemoryCacheStore(100, 1_000_000);
-    await store.setCachedResponse("/sole", makeResp("s"), 60, ["wiki"]);
+    await store.setCachedResponse("/sole", makeResp("s"), 60, { group: ["wiki"] });
 
     const storeAny = store as unknown as { tagIndex: Map<string, Map<string, number>> };
-    storeAny.tagIndex.get("wiki")!.set("/sole", Date.now() - 1);
+    storeAny.tagIndex.get(encodeLegacyTagKey("group", "wiki"))!.set("/sole", Date.now() - 1);
 
     await store.cleanExpiredTagIndices();
 
     // Both entry and tag should be gone
-    const keys = await store.listByTag("wiki");
+    const keys = await store.listByTag("group", "wiki");
     expect(keys).toEqual([]);
-    expect(storeAny.tagIndex.has("wiki")).toBe(false);
+    expect(storeAny.tagIndex.has(encodeLegacyTagKey("group", "wiki"))).toBe(false);
   });
 
   it("delete removes entry from tag indices", async () => {
     const store = new MemoryCacheStore(100, 1_000_000);
-    await store.setCachedResponse("/shared", makeResp("s"), 60, ["wiki", "zh"]);
+    await store.setCachedResponse("/shared", makeResp("s"), 60, { group: ["wiki", "zh"] });
 
     await store.deleteCachedResponse("/shared");
 
-    const wikiKeys = await store.listByTag("wiki");
-    const zhKeys = await store.listByTag("zh");
+    const wikiKeys = await store.listByTag("group", "wiki");
+    const zhKeys = await store.listByTag("group", "zh");
     expect(wikiKeys).toEqual([]);
     expect(zhKeys).toEqual([]);
   });
 
   it("deleteByPrefix cleans tag indices for removed entries", async () => {
     const store = new MemoryCacheStore(100, 1_000_000);
-    await store.setCachedResponse("/wiki/A", makeResp("a"), 60, ["wiki"]);
-    await store.setCachedResponse("/wiki/B", makeResp("b"), 60, ["wiki"]);
-    await store.setCachedResponse("/other", makeResp("c"), 60, ["wiki"]);
+    await store.setCachedResponse("/wiki/A", makeResp("a"), 60, { group: ["wiki"] });
+    await store.setCachedResponse("/wiki/B", makeResp("b"), 60, { group: ["wiki"] });
+    await store.setCachedResponse("/other", makeResp("c"), 60, { group: ["wiki"] });
 
     await store.deleteByPrefix("/wiki/");
 
     // Only /other should remain in wiki tag
-    const wikiKeys = await store.listByTag("wiki");
+    const wikiKeys = await store.listByTag("group", "wiki");
     expect(wikiKeys).toEqual(["/other"]);
   });
 
   it("set with empty tags array is a no-op for tag index", async () => {
     const store = new MemoryCacheStore(100, 1_000_000);
-    await store.setCachedResponse("/notag", makeResp("x"), 60, []);
+    await store.setCachedResponse("/notag", makeResp("x"), 60, {});
     await store.setCachedResponse("/notag2", makeResp("y"), 60);
 
     const entry = await store.getCachedResponse("/notag");
     expect(entry).not.toBeNull();
     // No tags were written, listByTag for anything returns empty
-    const keys = await store.listByTag("anything");
+    const keys = await store.listByTag("group", "anything");
     expect(keys).toEqual([]);
   });
 
   it("LRU eviction also cleans tag indices", async () => {
     const store = new MemoryCacheStore(2, 1_000_000);
-    await store.setCachedResponse("/a", makeResp("a"), 60, ["wiki"]);
-    await store.setCachedResponse("/b", makeResp("b"), 60, ["wiki"]);
-    await store.setCachedResponse("/c", makeResp("c"), 60, ["wiki"]); // evicts /a
+    await store.setCachedResponse("/a", makeResp("a"), 60, { group: ["wiki"] });
+    await store.setCachedResponse("/b", makeResp("b"), 60, { group: ["wiki"] });
+    await store.setCachedResponse("/c", makeResp("c"), 60, { group: ["wiki"] }); // evicts /a
 
     const entryA = await store.getCachedResponse("/a");
     expect(entryA).toBeNull();
 
     // /a should be removed from tag index too
-    const wikiKeys = await store.listByTag("wiki");
+    const wikiKeys = await store.listByTag("group", "wiki");
     expect(wikiKeys.sort()).toEqual(["/b", "/c"].sort());
   });
 });
@@ -409,7 +410,7 @@ describeRedis("BunRedisCacheStore - optional Redis integration", () => {
     const { store, prefix } = await makeRedisStore();
     const key = `${prefix}page`;
 
-    await store.setCachedResponse(key, makeResp("hello"), 60, [`${prefix}tag`]);
+    await store.setCachedResponse(key, makeResp("hello"), 60, { group: [`${prefix}tag`] });
 
     const meta = await store.getCachedResponseMeta(key);
     expect(meta).toEqual({
@@ -417,7 +418,7 @@ describeRedis("BunRedisCacheStore - optional Redis integration", () => {
       headers: { "content-type": "text/html" },
       cachedAt: expect.any(Number),
       ttl: 60,
-      tags: [`${prefix}tag`],
+      tags: { group: [`${prefix}tag`] },
     });
     expect("body" in meta!).toBe(false);
 
@@ -427,20 +428,20 @@ describeRedis("BunRedisCacheStore - optional Redis integration", () => {
 
     await store.deleteCachedResponse(key);
     expect(await store.getCachedResponse(key)).toBeNull();
-    expect(await store.listByTag(`${prefix}tag`)).toEqual([]);
+    expect(await store.listByTag("group", `${prefix}tag`)).toEqual([]);
   });
 
   it("cleans stale tag indices from previous cached response tags", async () => {
     const { store, prefix } = await makeRedisStore();
     const key = `${prefix}page`;
 
-    await store.setCachedResponse(key, makeResp("old"), 60, [`${prefix}old`]);
-    await store.setCachedResponse(key, makeResp("new"), 60, [`${prefix}new`]);
+    await store.setCachedResponse(key, makeResp("old"), 60, { group: [`${prefix}old`] });
+    await store.setCachedResponse(key, makeResp("new"), 60, { group: [`${prefix}new`] });
 
-    expect(await store.listByTag(`${prefix}old`)).toEqual([]);
-    expect(await store.listByTag(`${prefix}new`)).toEqual([key]);
+    expect(await store.listByTag("group", `${prefix}old`)).toEqual([]);
+    expect(await store.listByTag("group", `${prefix}new`)).toEqual([key]);
 
-    await store.deleteByTag(`${prefix}new`);
+    await store.deleteByTag("group", `${prefix}new`);
     expect(await store.getCachedResponse(key)).toBeNull();
   });
 
@@ -450,9 +451,9 @@ describeRedis("BunRedisCacheStore - optional Redis integration", () => {
     const b = `${prefix}wiki/B`;
     const other = `${prefix}other`;
 
-    await store.setCachedResponse(a, makeResp("a"), 60, [`${prefix}wiki`]);
-    await store.setCachedResponse(b, makeResp("b"), 60, [`${prefix}wiki`]);
-    await store.setCachedResponse(other, makeResp("other"), 60, [`${prefix}other`]);
+    await store.setCachedResponse(a, makeResp("a"), 60, { group: [`${prefix}wiki`] });
+    await store.setCachedResponse(b, makeResp("b"), 60, { group: [`${prefix}wiki`] });
+    await store.setCachedResponse(other, makeResp("other"), 60, { group: [`${prefix}other`] });
 
     expect((await store.listByPrefix(`${prefix}wiki/`)).sort()).toEqual([a, b].sort());
     const deleted = await store.deleteByPrefix(`${prefix}wiki/`);
@@ -461,7 +462,7 @@ describeRedis("BunRedisCacheStore - optional Redis integration", () => {
     expect(await store.getCachedResponse(a)).toBeNull();
     expect(await store.getCachedResponse(b)).toBeNull();
     expect(await store.getCachedResponse(other)).not.toBeNull();
-    expect(await store.listByTag(`${prefix}wiki`)).toEqual([]);
+    expect(await store.listByTag("group", `${prefix}wiki`)).toEqual([]);
 
     await store.deleteByPrefix(prefix);
   });
@@ -522,7 +523,7 @@ describeNodeRedis("RedisCacheStore - optional Redis integration", () => {
     const { store, prefix } = await makeRedisStore();
     const key = `${prefix}page`;
 
-    await store.setCachedResponse(key, makeResp("hello"), 60, [`${prefix}tag`]);
+    await store.setCachedResponse(key, makeResp("hello"), 60, { group: [`${prefix}tag`] });
 
     const meta = await store.getCachedResponseMeta(key);
     expect(meta).toEqual({
@@ -530,7 +531,7 @@ describeNodeRedis("RedisCacheStore - optional Redis integration", () => {
       headers: { "content-type": "text/html" },
       cachedAt: expect.any(Number),
       ttl: 60,
-      tags: [`${prefix}tag`],
+      tags: { group: [`${prefix}tag`] },
     });
     expect("body" in meta!).toBe(false);
 
@@ -540,20 +541,20 @@ describeNodeRedis("RedisCacheStore - optional Redis integration", () => {
 
     await store.deleteCachedResponse(key);
     expect(await store.getCachedResponse(key)).toBeNull();
-    expect(await store.listByTag(`${prefix}tag`)).toEqual([]);
+    expect(await store.listByTag("group", `${prefix}tag`)).toEqual([]);
   });
 
   it("cleans stale tag indices from previous cached response tags", async () => {
     const { store, prefix } = await makeRedisStore();
     const key = `${prefix}page`;
 
-    await store.setCachedResponse(key, makeResp("old"), 60, [`${prefix}old`]);
-    await store.setCachedResponse(key, makeResp("new"), 60, [`${prefix}new`]);
+    await store.setCachedResponse(key, makeResp("old"), 60, { group: [`${prefix}old`] });
+    await store.setCachedResponse(key, makeResp("new"), 60, { group: [`${prefix}new`] });
 
-    expect(await store.listByTag(`${prefix}old`)).toEqual([]);
-    expect(await store.listByTag(`${prefix}new`)).toEqual([key]);
+    expect(await store.listByTag("group", `${prefix}old`)).toEqual([]);
+    expect(await store.listByTag("group", `${prefix}new`)).toEqual([key]);
 
-    await store.deleteByTag(`${prefix}new`);
+    await store.deleteByTag("group", `${prefix}new`);
     expect(await store.getCachedResponse(key)).toBeNull();
   });
 
@@ -563,9 +564,9 @@ describeNodeRedis("RedisCacheStore - optional Redis integration", () => {
     const b = `${prefix}wiki/B`;
     const other = `${prefix}other`;
 
-    await store.setCachedResponse(a, makeResp("a"), 60, [`${prefix}wiki`]);
-    await store.setCachedResponse(b, makeResp("b"), 60, [`${prefix}wiki`]);
-    await store.setCachedResponse(other, makeResp("other"), 60, [`${prefix}other`]);
+    await store.setCachedResponse(a, makeResp("a"), 60, { group: [`${prefix}wiki`] });
+    await store.setCachedResponse(b, makeResp("b"), 60, { group: [`${prefix}wiki`] });
+    await store.setCachedResponse(other, makeResp("other"), 60, { group: [`${prefix}other`] });
 
     expect((await store.listByPrefix(`${prefix}wiki/`)).sort()).toEqual([a, b].sort());
     const deleted = await store.deleteByPrefix(`${prefix}wiki/`);
@@ -574,7 +575,7 @@ describeNodeRedis("RedisCacheStore - optional Redis integration", () => {
     expect(await store.getCachedResponse(a)).toBeNull();
     expect(await store.getCachedResponse(b)).toBeNull();
     expect(await store.getCachedResponse(other)).not.toBeNull();
-    expect(await store.listByTag(`${prefix}wiki`)).toEqual([]);
+    expect(await store.listByTag("group", `${prefix}wiki`)).toEqual([]);
 
     await store.deleteByPrefix(prefix);
   });

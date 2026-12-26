@@ -6,7 +6,9 @@ import type { Decision } from "../types/decision.ts";
 import type { RuleTraceEvent } from "../types/rule.ts";
 import { loadConfig } from "../config/loadConfig.ts";
 import { CacheService } from "../services/cacheService.ts";
+import { createPageCache } from "../services/blobCacheService.ts";
 import { ProxyService } from "../services/proxyService.ts";
+import type { IPageCacheStore } from "../types/cache.ts";
 import { RateLimitService } from "../services/rateLimitService.ts";
 import { RuleEngineService } from "../services/ruleEngineService.ts";
 import { SiteResolver } from "../services/siteResolver.ts";
@@ -36,6 +38,7 @@ export interface DebugRuntime {
   config: AppConfig;
   cacheMode: DebugCacheMode;
   cacheService: CacheService;
+  pageCache?: IPageCacheStore;
   rateLimitService: RateLimitService;
   siteResolver: SiteResolver;
   proxyService: ProxyService;
@@ -109,10 +112,12 @@ export async function createDebugRuntime(
 
   const cacheService = new CacheService(config);
   await cacheService.init();
+  const pageCacheRuntime = await createPageCache(config, cacheService);
+  const pageCache = pageCacheRuntime.pageCache;
 
   const rateLimitService = new RateLimitService(cacheService);
   const siteResolver = new SiteResolver(config);
-  const proxyService = new ProxyService(config, cacheService, siteResolver);
+  const proxyService = new ProxyService(config, pageCache, siteResolver);
   const ruleEngine = new RuleEngineService(config, siteResolver);
   await ruleEngine.init();
 
@@ -120,6 +125,7 @@ export async function createDebugRuntime(
     config,
     cacheMode,
     cacheService,
+    pageCache,
     rateLimitService,
     siteResolver,
     proxyService,
@@ -168,6 +174,7 @@ export function createDebugContext(runtime: DebugRuntime, request: DebugRequestC
 
   ctx.set("appConfig", runtime.config);
   ctx.set("cacheService", runtime.cacheService);
+  ctx.set("pageCache", runtime.pageCache ?? runtime.cacheService);
   ctx.set("rateLimitService", runtime.rateLimitService);
   ctx.set("siteResolver", runtime.siteResolver);
   ctx.set("proxyService", runtime.proxyService);
@@ -212,6 +219,7 @@ function withMemoryCache(config: AppConfig): AppConfig {
       provider: "memory",
       bun_redis: undefined,
     },
+    blob_cache: undefined,
   };
 }
 

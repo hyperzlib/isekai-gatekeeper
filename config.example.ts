@@ -27,6 +27,9 @@ const config: AppConfig = {
     provider: "memory",          // 可选 "memory" | "bun+redis" | "redis"
     default_ttl: 60,            // 秒
     cache_key_mode: "path+query", // "path+query" | "path"
+    // 上游返回 JSON 格式的 tag map，例如：
+    // {"wiki:title":"Index","wiki:category":["Characters","World"]}
+    cache_tags_header: "x-cache-tags",
     max_entries: 1000,
     max_body_bytes: 1048576,    // 1 MiB
     allowed_mimetypes: [
@@ -37,6 +40,18 @@ const config: AppConfig = {
     // bun_redis: { url: "redis://localhost:6379" },
     // redis: { url: "redis://localhost:6379" },
   },
+
+  // 可选：页面正文字节存本地文件，元数据复用 cache 的 provider
+  // blob_cache: {
+  //   provider: "fs",                 // 正文存储模块，目前仅支持 "fs"
+  //   // metadata_provider 留空或与 cache.provider 相同时复用已有 store
+  //   // metadata_provider: "bun+redis",
+  //   dir: "./data/blob_cache",
+  //   max_disk_bytes: 2 * 1024 * 1024 * 1024,
+  //   max_entries: 16384,             // 可选，默认继承 cache.max_entries
+  //   cleanup_interval_ms: 300000,
+  //   eviction_policy: "oldest",      // "oldest" | "lru"
+  // },
 
   // ── GeoIP (可选) ──────────────────────────────────────────────────────
   // 需要从 https://dev.maxmind.com/geoip/geolite2-free-geolocation-data 下载数据库
@@ -104,11 +119,13 @@ const config: AppConfig = {
             ttl: 86400,
             cache_key_mode: "path+query",
             cache_tags_callback: ({ http, cacheTags }) => {
-              const tags = [...cacheTags, "wiki"];
               const match = http.request.uri.path.match(/^\/wiki\/(?<title>.+?)\/?$/);
-              const title = match?.groups?.title;
-              if (title) tags.push(title);
-              return tags;
+              const title = match?.groups?.title ?? http.request.uri.args["title"]?.[0];
+              if (title) {
+                cacheTags["wiki:title"] = title;
+              }
+              cacheTags["wiki:all"] = "all";
+              return cacheTags;
             },
           },
           browser_challenge: { enabled: false },

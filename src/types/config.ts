@@ -39,16 +39,37 @@ export interface RedisConfig {
   url: string;
 }
 
+export type CacheProvider = "memory" | "bun+redis" | "redis";
+
+export interface BlobCacheConfig {
+  /** 正文文件存储 provider，首期仅支持 "fs" */
+  provider: "fs";
+  /** 元数据 provider，留空或与 cache.provider 相同时复用原 store 实例 */
+  metadata_provider?: CacheProvider;
+  /** 正文文件根目录，相对路径按 cwd 解析 */
+  dir: string;
+  /** 正文文件总字节上限 */
+  max_disk_bytes: number;
+  /** 条目数上限，留空使用 cache.max_entries */
+  max_entries?: number;
+  /** 清理任务间隔，毫秒 */
+  cleanup_interval_ms?: number;
+  /** 容量淘汰顺序 */
+  eviction_policy?: "oldest" | "lru";
+}
+
 /** 全局缓存配置 */
 export interface CacheConfig {
   enabled: boolean;
-  provider: "memory" | "bun+redis" | "redis";
+  provider: CacheProvider;
   bun_redis?: BunRedisConfig;
   redis?: RedisConfig;
 
   default_ttl: number;
   cache_key_mode: CacheKeyModeType;
   cache_tags_callback?: CacheTagsCallback;
+  /** 上游响应头中的 JSON tag map 名称 */
+  cache_tags_header?: string;
   max_entries: number;
   max_body_bytes: number;
   allowed_mimetypes: string[];
@@ -143,6 +164,8 @@ export interface AppConfig {
   api: ApiConfig;
   browser_challenge: BrowserChallengeConfig;
   cache: CacheConfig;
+  /** 页面缓存正文落文件、元数据复用现有 cache store 的可选配置 */
+  blob_cache?: BlobCacheConfig;
   geoip?: GeoIPConfig;
   captcha?: CaptchaConfig;
   /** key 为 site 名称 */

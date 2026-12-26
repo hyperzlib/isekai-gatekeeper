@@ -1,11 +1,19 @@
 import type {
+  CacheTagMap,
   CachedResponse,
   CachedResponseMeta,
   ConsumeRateLimitOptions,
   ConsumeRateLimitResult,
   ICacheStore,
-} from "../types/cache";
+  IBlobMetadataStore,
+} from "../../types/cache";
 import type { RedisClientType } from "redis";
+import { RedisBlobMetadataStore, redisRawClientFromNode } from "./blobMetadataStore.ts";
+import {
+  encodeLegacyTagKey,
+  forEachTagPair,
+  normalizeCacheTagMap,
+} from "./tags.ts";
 
 const TAG_KEY_PREFIX = "tagedCache:";
 const CACHE_META_SUFFIX = ":meta";
@@ -98,6 +106,7 @@ export class RedisCacheStore implements ICacheStore {
   private readonly redisUrl: string;
   private readonly maxBodyBytes: number;
   private readonly defaultTtl: number;
+  private blobMetadata?: RedisBlobMetadataStore;
 
   constructor(redisUrl: string, maxBodyBytes: number, defaultTtl: number = 300) {
     this.redisUrl = redisUrl;
@@ -121,9 +130,23 @@ export class RedisCacheStore implements ICacheStore {
     const client = this.client;
     this.client = undefined;
     this.binaryClient = undefined;
+    this.blobMetadata = undefined;
     if (client?.isOpen) {
       await client.close();
     }
+  }
+
+  /** 复用当前 node redis 连接提供页面缓存元数据存储 */
+  public createBlobMetadataStore(): IBlobMetadataStore {
+    if (!this.client) {
+      throw new Error("RedisCacheStore is not initialized");
+    }
+    this.blobMetadata ??= new RedisBlobMetadataStore(
+      redisRawClientFromNode(this.client as unknown as {
+        sendCommand(args: string[]): Promise<unknown>;
+      }),
+    );
+    return this.blobMetadata;
   }
 
   public async get<T>(key: string): Promise<T | null> {
@@ -139,7 +162,7 @@ export class RedisCacheStore implements ICacheStore {
     }
   }
 
-  public async set<T>(key: string, value: T, ttl?: number, _tags?: string[]): Promise<void> {
+  public async set<T>(key: string, value: T, ttl?: number, _tags?: CacheTagMap): Promise<void> {
     const payload = JSON.stringify(value);
     if (Buffer.byteLength(payload) > this.maxBodyBytes) return;
 
@@ -188,12 +211,14 @@ export class RedisCacheStore implements ICacheStore {
     key: string,
     value: CachedResponse,
     ttl?: number,
-    tags?: string[],
+    tags?: CacheTagMap,
   ): Promise<void> {
     const client = this.getClient();
     const effectiveTtl = this.resolveTtl(ttl);
-    const effectiveTags = tags ?? value.tags;
-    const { body, ...meta } = { ...value, tags: effectiveTags };
+    const effectiveTags = normalizeCacheTagMap(tags ?? value.tags);
+    const hasTags = Object.keys(effectiveTags).length > 0;
+    const { body, tags: _oldTags, ...rest } = value;
+    const meta = hasTags ? { ...rest, tags: effectiveTags } : rest;
     const metaPayload = JSON.stringify(meta);
     if (Buffer.byteLength(metaPayload) + body.length > this.maxBodyBytes) return;
 
@@ -201,11 +226,17 @@ export class RedisCacheStore implements ICacheStore {
     await client.set(metaKey(key), metaPayload, { EX: effectiveTtl });
     await client.set(bodyKey(key), body, { EX: effectiveTtl });
 
-    if (effectiveTags && effectiveTags.length > 0) {
+    if (hasTags) {
       const expiresAt = Date.now() + effectiveTtl * 1000;
       const entry = `${expiresAt} ${key}`;
-      for (const tag of effectiveTags) {
-        await client.sendCommand(["RPUSH", TAG_KEY_PREFIX + tag, entry]);
+      const pairs: Array<[string, string]> = [];
+      forEachTagPair(effectiveTags, (group, tagValue) => pairs.push([group, tagValue]));
+      for (const [group, tagValue] of pairs) {
+        await client.sendCommand([
+          "RPUSH",
+          TAG_KEY_PREFIX + encodeLegacyTagKey(group, tagValue),
+          entry,
+        ]);
       }
     }
   }
@@ -280,9 +311,9 @@ export class RedisCacheStore implements ICacheStore {
     return deleted;
   }
 
-  public async deleteByTag(tag: string): Promise<number> {
+  public async deleteByTag(group: string, value: string): Promise<number> {
     const client = this.getClient();
-    const tagKey = TAG_KEY_PREFIX + tag;
+    const tagKey = TAG_KEY_PREFIX + encodeLegacyTagKey(group, value);
     const items = stringArray(await client.sendCommand(["LRANGE", tagKey, "0", "-1"]));
     if (items.length === 0) {
       await client.del(tagKey);
@@ -304,9 +335,9 @@ export class RedisCacheStore implements ICacheStore {
     return deleted;
   }
 
-  public async listByTag(tag: string): Promise<string[]> {
+  public async listByTag(group: string, value: string): Promise<string[]> {
     const client = this.getClient();
-    const tagKey = TAG_KEY_PREFIX + tag;
+    const tagKey = TAG_KEY_PREFIX + encodeLegacyTagKey(group, value);
     const items = stringArray(await client.sendCommand(["LRANGE", tagKey, "0", "-1"]));
     if (items.length === 0) return [];
 
@@ -403,11 +434,13 @@ export class RedisCacheStore implements ICacheStore {
   private async removeCachedResponseTagIndices(key: string): Promise<void> {
     const client = this.getClient();
     const meta = await this.getCachedResponseMeta(key);
-    const tags = meta?.tags;
-    if (!tags || tags.length === 0) return;
+    const tags = normalizeCacheTagMap(meta?.tags);
+    if (Object.keys(tags).length === 0) return;
 
-    for (const tag of tags) {
-      const tagKey = TAG_KEY_PREFIX + tag;
+    const pairs: Array<[string, string]> = [];
+    forEachTagPair(tags, (group, value) => pairs.push([group, value]));
+    for (const [group, value] of pairs) {
+      const tagKey = TAG_KEY_PREFIX + encodeLegacyTagKey(group, value);
       const items = stringArray(await client.sendCommand(["LRANGE", tagKey, "0", "-1"]));
       if (items.length === 0) continue;
 

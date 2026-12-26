@@ -35,6 +35,25 @@ describe("proxy worker configuration", () => {
     expect(validateWorkerConfig(config(2), "linux")).toBe(2);
   });
 
+  it("requires shared metadata storage for multiple workers when blob_cache is enabled", () => {
+    const blobConfig: AppConfig = {
+      ...config(2, "bun+redis"),
+      blob_cache: {
+        provider: "fs",
+        metadata_provider: "memory",
+        dir: "./data/blob_cache",
+        max_disk_bytes: 1024,
+      },
+    };
+    expect(() => validateWorkerConfig(blobConfig, "linux")).toThrow("blob_cache.metadata_provider");
+
+    const sharedBlobConfig: AppConfig = {
+      ...blobConfig,
+      blob_cache: { ...blobConfig.blob_cache!, metadata_provider: "redis" },
+    };
+    expect(validateWorkerConfig(sharedBlobConfig, "linux")).toBe(2);
+  });
+
   it("rejects invalid counts and overflowing port ranges", () => {
     expect(() => validateWorkerConfig(config(0), "win32")).toThrow("positive integer");
     const overflowing = { ...config(3), proxy: { server_port: 65534, workers: 3 }, api: { ...baseConfig.api, server_port: 19081 } };

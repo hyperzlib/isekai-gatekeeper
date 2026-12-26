@@ -28,6 +28,7 @@ export async function createProxyApp(
   app.use("*", async (ctx, next) => {
     ctx.set("appConfig", cfg);
     ctx.set("cacheService", services.cacheService);
+    ctx.set("pageCache", services.pageCache);
     ctx.set("captchaService", services.captchaService);
     ctx.set("cleanupService", services.cleanupService);
     ctx.set("rateLimitService", services.rateLimitService);
@@ -65,6 +66,7 @@ export async function createApiApp(
   app.use("*", async (ctx, next) => {
     ctx.set("appConfig", cfg);
     ctx.set("cacheService", services.cacheService);
+    ctx.set("pageCache", services.pageCache);
     ctx.set("captchaService", services.captchaService);
     ctx.set("cleanupService", services.cleanupService);
     ctx.set("rateLimitService", services.rateLimitService);

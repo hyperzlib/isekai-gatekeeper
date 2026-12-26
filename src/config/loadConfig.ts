@@ -60,6 +60,7 @@ export async function loadConfig(configPath = env.CONFIG_PATH): Promise<AppConfi
   const api = raw.api as Record<string, unknown>;
   const bc = raw.browser_challenge as Record<string, unknown>;
   const cacheCfg = raw.cache as Record<string, unknown>;
+  const blobCacheCfg = raw.blob_cache as Record<string, unknown> | undefined;
   const bcPow = (bc.pow ?? {}) as Record<string, unknown>;
   const bunRedis = (cacheCfg.bun_redis ?? {}) as Record<string, unknown>;
   const redis = (cacheCfg.redis ?? {}) as Record<string, unknown>;
@@ -95,6 +96,16 @@ export async function loadConfig(configPath = env.CONFIG_PATH): Promise<AppConfi
   const captcha = raw.captcha as CaptchaConfig | undefined;
   if (captcha) validateActiveProvider(captcha);
 
+  const cacheProvider = (cacheCfg.provider ?? "memory") as "memory" | "bun+redis" | "redis";
+  if (!["memory", "bun+redis", "redis"].includes(cacheProvider)) {
+    throw new Error(`Invalid cache.provider: ${String(cacheCfg.provider)}`);
+  }
+
+  const blobCache = blobCacheCfg ? parseBlobCacheConfig(blobCacheCfg, cacheProvider, {
+    bunRedis: bunRedis.url as string | undefined,
+    redis: redis.url as string | undefined,
+  }) : undefined;
+
   return {
     debug,
     templates_dir,
@@ -110,12 +121,15 @@ export async function loadConfig(configPath = env.CONFIG_PATH): Promise<AppConfi
     },
     cache: {
       enabled: cacheCfg.enabled as boolean,
-      provider: (cacheCfg.provider ?? "memory") as "memory" | "bun+redis" | "redis",
+      provider: cacheProvider,
       bun_redis: bunRedis.url ? { url: bunRedis.url as string } : undefined,
       redis: redis.url ? { url: redis.url as string } : undefined,
       default_ttl: cacheCfg.default_ttl as number,
       cache_key_mode: (cacheCfg.cache_key_mode ?? "path+query") as "path" | "path+query",
       cache_tags_callback: cacheCfg.cache_tags_callback as CacheTagsCallback | undefined,
+      cache_tags_header: typeof cacheCfg.cache_tags_header === "string" && cacheCfg.cache_tags_header.trim()
+        ? cacheCfg.cache_tags_header.trim().toLowerCase()
+        : "x-cache-tags",
       max_entries: cacheCfg.max_entries as number,
       max_body_bytes: cacheCfg.max_body_bytes as number,
       allowed_mimetypes: (cacheCfg.allowed_mimetypes ?? [
@@ -123,8 +137,88 @@ export async function loadConfig(configPath = env.CONFIG_PATH): Promise<AppConfi
       ]) as string[],
       bypass_after_challenge: (cacheCfg.bypass_after_challenge ?? true) as boolean,
     },
+    blob_cache: blobCache,
     captcha,
     geoip: raw.geoip as AppConfig["geoip"],
     sites,
+  };
+}
+
+function parseBlobCacheConfig(
+  raw: Record<string, unknown>,
+  cacheProvider: "memory" | "bun+redis" | "redis",
+  urls: { bunRedis?: string; redis?: string },
+): AppConfig["blob_cache"] {
+  const provider = raw["provider"];
+  if (provider !== "fs") {
+    throw new Error(`blob_cache.provider must be "fs", got ${String(provider)}`);
+  }
+
+  const dir = raw["dir"];
+  if (typeof dir !== "string" || dir.trim().length === 0) {
+    throw new Error("blob_cache.dir must be a non-empty string");
+  }
+
+  const maxDiskBytes = raw["max_disk_bytes"];
+  if (typeof maxDiskBytes !== "number" || !Number.isFinite(maxDiskBytes) || maxDiskBytes <= 0) {
+    throw new Error("blob_cache.max_disk_bytes must be a positive number");
+  }
+
+  const metadataProviderRaw = raw["metadata_provider"];
+  let metadataProvider: "memory" | "bun+redis" | "redis" | undefined;
+  if (metadataProviderRaw !== undefined && metadataProviderRaw !== null && metadataProviderRaw !== "") {
+    if (
+      metadataProviderRaw !== "memory" &&
+      metadataProviderRaw !== "bun+redis" &&
+      metadataProviderRaw !== "redis"
+    ) {
+      throw new Error(`Invalid blob_cache.metadata_provider: ${String(metadataProviderRaw)}`);
+    }
+    metadataProvider = metadataProviderRaw;
+  }
+
+  const effectiveMetadataProvider = metadataProvider ?? cacheProvider;
+  if (effectiveMetadataProvider !== cacheProvider) {
+    if (effectiveMetadataProvider === "bun+redis" && !urls.bunRedis) {
+      throw new Error("blob_cache.metadata_provider=bun+redis requires cache.bun_redis.url");
+    }
+    if (effectiveMetadataProvider === "redis" && !urls.redis) {
+      throw new Error("blob_cache.metadata_provider=redis requires cache.redis.url");
+    }
+  }
+
+  const maxEntries = raw["max_entries"];
+  if (
+    maxEntries !== undefined &&
+    (typeof maxEntries !== "number" || !Number.isFinite(maxEntries) || maxEntries <= 0)
+  ) {
+    throw new Error("blob_cache.max_entries must be a positive number when set");
+  }
+
+  const cleanupIntervalMs = raw["cleanup_interval_ms"];
+  if (
+    cleanupIntervalMs !== undefined &&
+    (typeof cleanupIntervalMs !== "number" || !Number.isFinite(cleanupIntervalMs) || cleanupIntervalMs <= 0)
+  ) {
+    throw new Error("blob_cache.cleanup_interval_ms must be a positive number when set");
+  }
+
+  const evictionPolicy = raw["eviction_policy"];
+  if (
+    evictionPolicy !== undefined &&
+    evictionPolicy !== "oldest" &&
+    evictionPolicy !== "lru"
+  ) {
+    throw new Error(`Invalid blob_cache.eviction_policy: ${String(evictionPolicy)}`);
+  }
+
+  return {
+    provider: "fs",
+    ...(metadataProvider ? { metadata_provider: metadataProvider } : {}),
+    dir,
+    max_disk_bytes: maxDiskBytes,
+    ...(maxEntries !== undefined ? { max_entries: maxEntries as number } : {}),
+    ...(cleanupIntervalMs !== undefined ? { cleanup_interval_ms: cleanupIntervalMs as number } : {}),
+    ...(evictionPolicy !== undefined ? { eviction_policy: evictionPolicy as "oldest" | "lru" } : {}),
   };
 }

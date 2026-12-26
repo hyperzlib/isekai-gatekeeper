@@ -19,6 +19,59 @@
 
 Linux 上所有 ProxyApp worker 共用 `proxy.server_port`。Windows/macOS 上 worker 从 `proxy.server_port` 开始逐个占用连续端口；例如 `server_port: 8080, workers: 3` 会监听 8080、8081、8082，`api.server_port` 必须在这个范围之外。Windows/macOS 部署时须让 nginx 将流量分配到全部 ProxyApp 端口。启动日志会列出 worker 编号、端口和进程号；意外退出的 worker 会在延迟后由主进程重启。
 
+## 页面缓存文件存储
+
+可以在 `config.ts` 增加顶层 `blob_cache`，将页面正文写入本地文件，Redis 或内存只保存元数据：
+
+```ts
+blob_cache: {
+  provider: "fs",                 // 正文存储模块，目前仅支持 "fs"
+  metadata_provider: "bun+redis", // 可选，留空或与 cache.provider 相同时复用已有 store
+  dir: "./data/blob_cache",
+  max_disk_bytes: 2 * 1024 * 1024 * 1024,
+  max_entries: 16384,             // 可选，默认使用 cache.max_entries
+  cleanup_interval_ms: 300000,
+  eviction_policy: "oldest",      // 可选 "oldest" | "lru"
+},
+```
+
+- `cache.provider`、`cache.default_ttl`、`cache.max_body_bytes` 和规则级缓存配置继续生效。
+- 多 worker 部署时，`blob_cache` 的有效元数据 provider 也必须是 `bun+redis` 或 `redis`，否则启动报错。
+- 主进程会按 `cleanup_interval_ms` 清理过期条目、超出容量限制的条目、孤儿文件和 tag 索引。
+- 页面缓存管理 API（按 tag/prefix 查询和删除）继续提供，tag 参数改为结构化 `group` / `value`。
+
+### 缓存 Tag
+
+缓存 tag 使用 `group -> string | string[]` 映射：
+
+```ts
+cache_tags_callback: ({ cacheTags }) => {
+  cacheTags["wiki:title"] = "Index";
+  cacheTags["wiki:category"] = ["Characters", "World"];
+  return cacheTags;
+}
+```
+
+上游响应头 `x-cache-tags`（可通过 `cache.cache_tags_header` 修改）使用相同结构的 JSON，并会与 callback 的 tag 按 group 取并集：
+
+```http
+X-Cache-Tags: {"wiki:title":"Index","wiki:category":["Characters","World"]}
+```
+
+该响应头不会写入缓存响应头，也不会返回给客户端。标题等独占 tag 的索引按 group 存放在 Hash 中，Hash field 为 tag 值，value 为关联的 cacheKey 数组。
+
+按 tag 清理/列出缓存使用结构化参数：
+
+```json
+{ "tag": { "group": "wiki:title", "value": "Index" } }
+```
+
+批量清理/列出：
+
+```json
+{ "tags": [{ "group": "wiki:title", "value": "Index" }, { "group": "wiki:title", "value": "Other" }] }
+```
+
 ## 对比
 
 | 功能/项目          | Isekai Gatekeeper                      | [Cloudflare](https://www.cloudflare.com/) | [Anubis](https://anubis.io/) |

@@ -1,6 +1,8 @@
 import type { AppConfig } from "./types/config.ts";
+import type { IPageCacheStore } from "./types/cache.ts";
 import type { ServiceContainer } from "./types/service.ts";
 import { CacheService } from "./services/cacheService.ts";
+import { BlobCacheService, createPageCache } from "./services/blobCacheService.ts";
 import { CleanupService } from "./services/cleanupService.ts";
 import { ProxyService } from "./services/proxyService.ts";
 import { TemplateService } from "./services/templateService.ts";
@@ -20,6 +22,8 @@ export async function createRuntime(cfg: AppConfig, startCleanup: boolean): Prom
   let proxyService: ProxyService | undefined;
   let templateService: TemplateService | undefined;
   let geoipService: GeoIPService | undefined;
+  let blobCacheService: BlobCacheService | undefined;
+  let pageCache: IPageCacheStore | undefined;
   let closing: Promise<void> | undefined;
 
   const close = (): Promise<void> => {
@@ -31,6 +35,7 @@ export async function createRuntime(cfg: AppConfig, startCleanup: boolean): Prom
           () => proxyService?.close(),
           () => templateService?.close(),
           () => geoipService?.close(),
+          () => blobCacheService?.close(),
           () => cacheService.close(),
         ]) {
           try {
@@ -47,8 +52,11 @@ export async function createRuntime(cfg: AppConfig, startCleanup: boolean): Prom
 
   try {
     await cacheService.init();
+    const pageCacheRuntime = await createPageCache(cfg, cacheService);
+    pageCache = pageCacheRuntime.pageCache;
+    blobCacheService = pageCacheRuntime.blobCacheService;
     const siteResolver = new SiteResolver(cfg);
-    proxyService = new ProxyService(cfg, cacheService, siteResolver);
+    proxyService = new ProxyService(cfg, pageCache, siteResolver);
     const captchaService = new CaptchaService(cfg);
     const rateLimitService = new RateLimitService(cacheService);
     templateService = new TemplateService(cfg);
@@ -58,12 +66,21 @@ export async function createRuntime(cfg: AppConfig, startCleanup: boolean): Prom
 
     if (startCleanup) {
       cleanupService.register("cache-tag-expiry", 5 * 60 * 1000, () => cacheService.cleanExpiredTagIndices());
+      if (blobCacheService) {
+        cleanupService.register(
+          "blob-cache-cleanup",
+          cfg.blob_cache?.cleanup_interval_ms ?? 5 * 60 * 1000,
+          () => blobCacheService!.cleanup(),
+        );
+      }
       cleanupService.start();
     }
 
     return {
       services: {
         cacheService,
+        pageCache,
+        blobCacheService,
         captchaService,
         cleanupService,
         rateLimitService,

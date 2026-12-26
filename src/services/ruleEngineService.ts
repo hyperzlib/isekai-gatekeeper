@@ -9,6 +9,8 @@ import { RulePresets } from "../utils/RulePresets.ts";
 import { toCloudflareHttp } from "../utils/http.ts";
 import type { CloudflareHttp } from "../types/cloudflare.ts";
 import { CacheKeyModeType } from "../types/cache.ts";
+import type { CacheTagMap, NormalizedCacheTagMap } from "../types/cache.ts";
+import { cloneNormalizedTagMap, mergeCacheTagMaps } from "../lib/cache/tags.ts";
 import { makePageCacheKey } from "../utils/cache.ts";
 import { RuleRateLimit } from "../utils/RuleRateLimit.ts";
 import { RuleExpressionUtils, ruleExpressionUtils } from "../utils/RuleUtils.ts";
@@ -27,7 +29,7 @@ type ExpressionGlobal = RuleInput & {
 };
 
 type CacheTagExpressionGlobal = ExpressionGlobal & CacheTagRuleInput & {
-  cacheTags: string[];
+  cacheTags: CacheTagMap;
 };
 
 interface CompiledSite {
@@ -218,35 +220,36 @@ export class RuleEngineService {
       }
     }
 
-    // 链式执行所有匹配规则的 cache_tags_callback
-    let cacheTags: string[] | undefined;
-    if (matchedCallbacks.length > 0) {
-      let tags: string[] = [];
-      for (const { ruleId, callback } of matchedCallbacks) {
-        try {
-          trace?.({ type: "cache_tags_callback_start", source: "rule", ruleId });
-          const result = await callback({ ...expressionGlobal, cacheTags: tags } as CacheTagExpressionGlobal);
-          if (Array.isArray(result)) tags = result;
-          trace?.({ type: "cache_tags_callback_result", source: "rule", ruleId, tags });
-        } catch (e) {
-          trace?.({ type: "cache_tags_callback_error", source: "rule", ruleId, error: e });
-          console.error("[RuleEngine] cache_tags_callback execution error:", e);
-        }
-      }
-      if (tags.length > 0) cacheTags = tags;
-    } else if (this.appConfig.cache.cache_tags_callback) {
+    // 链式执行所有匹配规则的 cache_tags_callback，同一 group 下按值取并集
+    let cacheTags: NormalizedCacheTagMap | undefined;
+    const runTagCallback = async (
+      source: "rule" | "global",
+      callback: CacheTagsCallback,
+      ruleId?: string,
+    ): Promise<void> => {
+      const inputTags: CacheTagMap = cloneNormalizedTagMap(cacheTags ?? {});
       try {
-        trace?.({ type: "cache_tags_callback_start", source: "global" });
-        const tags = await this.appConfig.cache.cache_tags_callback({
-          ...expressionGlobal,
-          cacheTags: [],
-        } as CacheTagExpressionGlobal);
-        if (Array.isArray(tags) && tags.length > 0) cacheTags = tags;
-        trace?.({ type: "cache_tags_callback_result", source: "global", tags: Array.isArray(tags) ? tags : [] });
+        trace?.({ type: "cache_tags_callback_start", source, ruleId });
+        const result = await callback({ ...expressionGlobal, cacheTags: inputTags } as CacheTagExpressionGlobal);
+        const callbackTags = mergeCacheTagMaps(inputTags, result);
+        trace?.({ type: "cache_tags_callback_result", source, ruleId, tags: callbackTags });
+        cacheTags = mergeCacheTagMaps(cacheTags ?? {}, callbackTags);
       } catch (e) {
-        trace?.({ type: "cache_tags_callback_error", source: "global", error: e });
-        console.error("[RuleEngine] global cache_tags_callback execution error:", e);
+        trace?.({ type: "cache_tags_callback_error", source, ruleId, error: e });
+        console.error(`[RuleEngine] ${source} cache_tags_callback execution error:`, e);
       }
+    };
+
+    if (matchedCallbacks.length > 0) {
+      for (const { ruleId, callback } of matchedCallbacks) {
+        await runTagCallback("rule", callback, ruleId);
+      }
+    } else if (this.appConfig.cache.cache_tags_callback) {
+      await runTagCallback("global", this.appConfig.cache.cache_tags_callback);
+    }
+
+    if (cacheTags && Object.keys(cacheTags).length === 0) {
+      cacheTags = undefined;
     }
 
     const cacheKey = makePageCacheKey(

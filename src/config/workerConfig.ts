@@ -24,6 +24,14 @@ export function validateWorkerConfig(
   if (count > 1 && cfg.cache.provider !== "bun+redis" && cfg.cache.provider !== "redis") {
     throw new Error("Multiple proxy workers requires cache.provider to be bun+redis or redis");
   }
+  if (count > 1 && cfg.blob_cache) {
+    const metadataProvider = cfg.blob_cache.metadata_provider ?? cfg.cache.provider;
+    if (metadataProvider !== "bun+redis" && metadataProvider !== "redis") {
+      throw new Error(
+        "Multiple proxy workers requires blob_cache.metadata_provider (or cache.provider) to be bun+redis or redis",
+      );
+    }
+  }
 
   const lastProxyPort = platform === "linux" ? proxyPort : proxyPort + count - 1;
   if (lastProxyPort > 65535) {

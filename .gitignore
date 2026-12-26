@@ -157,3 +157,5 @@ dist/
 
 # Config files
 config.ts
+
+rule-engine-benchmark/

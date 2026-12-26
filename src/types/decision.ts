@@ -1,4 +1,5 @@
 import { CacheKeyModeType } from "./cache";
+import type { CacheTagMap } from "./cache";
 import { RuleAction } from "./rule";
 
 /** 合并后的缓存策略 */
@@ -29,7 +30,7 @@ export type Decision = Omit<RuleAction, 'exec' | 'return'> & {
   /** 根据 cachePolicy.key 计算得出的实际缓存键 */
   cache_key: string;
   /** 缓存标签（由 cache_tags_callback 链式执行产出） */
-  cache_tags?: string[];
+  cache_tags?: CacheTagMap;
   /** 已 resolve 的 return 动作 */
   return?: ResolvedReturn;
 }

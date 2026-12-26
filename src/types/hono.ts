@@ -1,4 +1,5 @@
 import type { Context } from "hono";
+import type { IPageCacheStore } from "./cache.ts";
 import type { CacheService } from "../services/cacheService";
 import type { CaptchaService } from "../services/captchaService";
 import type { CleanupService } from "../services/cleanupService";
@@ -14,6 +15,7 @@ import type { Decision } from "./decision";
 export type AppVariables = {
   appConfig: AppConfig;
   cacheService: CacheService;
+  pageCache: IPageCacheStore;
   captchaService: CaptchaService;
   cleanupService: CleanupService;
   geoipService: GeoIPService;

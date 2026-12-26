@@ -1,8 +1,8 @@
 import { gunzipSync, brotliDecompressSync, inflateSync } from "node:zlib";
 import type { AppConfig, SiteConfig } from "../types/config.ts";
-import type { CacheService } from "./cacheService.ts";
 import type { Decision } from "../types/decision.ts";
-import type { CachedResponse } from "../types/cache.ts";
+import type { CachedResponse, IPageCacheStore } from "../types/cache.ts";
+import { mergeCacheTagMaps, parseCacheTagsHeader } from "../lib/cache/tags.ts";
 import type { RuleInput, HeaderBuilder } from "../types/rule.ts";
 import { RulePresets } from "../utils/RulePresets.ts";
 import { RuleRateLimit } from "../utils/RuleRateLimit.ts";
@@ -85,12 +85,12 @@ function sendCachedResponse(cached: CachedResponse, age: number): Response {
 }
 
 export class ProxyService {
-  private readonly cacheService: CacheService;
+  private readonly cacheService: IPageCacheStore;
   private readonly appConfig: AppConfig;
 
   constructor(
     appConfig: AppConfig,
-    cacheService: CacheService,
+    cacheService: IPageCacheStore,
     private readonly siteResolver = new SiteResolver(appConfig),
   ) {
     this.appConfig = appConfig;
@@ -187,13 +187,14 @@ export class ProxyService {
 
     const responseHeaders = new Headers();
     const cachedResponseHeaders: Record<string, string[]> = {};
+    const tagsHeaderName = (this.appConfig.cache.cache_tags_header ?? "x-cache-tags").toLowerCase();
     const responseHopByHop = new Set([
       "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
       "te", "trailers", "transfer-encoding", "upgrade", "content-encoding", "content-length",
     ]);
     resp.headers.forEach((value, key) => {
       const lowerKey = key.toLowerCase();
-      if (!responseHopByHop.has(lowerKey)) {
+      if (!responseHopByHop.has(lowerKey) && lowerKey !== tagsHeaderName) {
         responseHeaders.append(lowerKey, value);
         cachedResponseHeaders[lowerKey] ??= [];
         cachedResponseHeaders[lowerKey]!.push(value);
@@ -201,6 +202,16 @@ export class ProxyService {
     });
 
     if (shouldCache && resp.body) {
+      const rawTags = resp.headers.get(tagsHeaderName);
+      let responseCacheTags: ReturnType<typeof parseCacheTagsHeader> = {};
+      if (rawTags) {
+        try {
+          responseCacheTags = parseCacheTagsHeader(rawTags);
+        } catch (error) {
+          console.error(`[ProxyService] Invalid ${tagsHeaderName} response header:`, error);
+        }
+      }
+
       let contentType = resp.headers.get("content-type") ?? "";
       if (contentType.includes(";")) {
         contentType = contentType.split(";")[0]?.trim() ?? "";
@@ -231,15 +242,16 @@ export class ProxyService {
             }
           }
 
-          const cacheTags = decision.cache_tags;
+          const cacheTags = mergeCacheTagMaps(decision.cache_tags, responseCacheTags);
+          const publicTags = Object.keys(cacheTags).length > 0 ? cacheTags : undefined;
           await this.cacheService.setCachedResponse(decision.cache_key, {
             status: resp.status,
             headers: cachedHeaders,
             body: bodyBuffer,
             cachedAt: Date.now(),
             ttl: decision.cache?.ttl ?? this.appConfig.cache.default_ttl,
-            tags: cacheTags,
-          }, decision.cache?.ttl ?? this.appConfig.cache.default_ttl, cacheTags);
+            tags: publicTags,
+          }, decision.cache?.ttl ?? this.appConfig.cache.default_ttl, publicTags);
 
           if (this.appConfig.debug) {
             console.log(`[ProxyService] Cached: ${resp.status} ${requestUrl.pathname}${requestUrl.search} (key: ${decision.cache_key})`);

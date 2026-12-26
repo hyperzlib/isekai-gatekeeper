@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { BunRedisCacheStore } from "../../src/lib/bunRedisCacheStore.ts";
+import { BunRedisCacheStore } from "../../src/lib/cache/bunRedisCacheStore.ts";
 
 const root = path.resolve(import.meta.dir, "..", "..");
 

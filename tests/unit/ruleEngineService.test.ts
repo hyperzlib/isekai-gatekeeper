@@ -286,7 +286,10 @@ describe("RuleEngineService - trace", () => {
         cache: {
           enabled: true,
           ttl: 120,
-          cache_tags_callback: ({ cacheTags }) => [...cacheTags, "tag:hit"],
+          cache_tags_callback: ({ cacheTags }) => {
+            cacheTags["tag"] = "hit";
+            return cacheTags;
+          },
         },
         last: true,
       },
@@ -299,14 +302,14 @@ describe("RuleEngineService - trace", () => {
     });
 
     expect(dec.cache?.enabled).toBe(true);
-    expect(dec.cache_tags).toEqual(["tag:hit"]);
+    expect(dec.cache_tags).toEqual({ tag: ["hit"] });
     expect(events.map((event) => event.type)).toContain("site");
     expect(events).toContainEqual({ type: "rule_condition_result", ruleId: "miss", matched: false });
     expect(events).toContainEqual({ type: "rule_condition_result", ruleId: "hit", matched: true });
     expect(events).toContainEqual({ type: "rule_exec_start", ruleId: "hit" });
     expect(events).toContainEqual({ type: "rule_exec_done", ruleId: "hit" });
     expect(events).toContainEqual({ type: "rule_stop", ruleId: "hit", reason: "last" });
-    expect(events).toContainEqual({ type: "cache_tags_callback_result", source: "rule", ruleId: "hit", tags: ["tag:hit"] });
+    expect(events).toContainEqual({ type: "cache_tags_callback_result", source: "rule", ruleId: "hit", tags: { tag: ["hit"] } });
     expect(events.at(-1)?.type).toBe("final_decision");
   });
 
